@@ -13,26 +13,33 @@ from ferro.compiler.ast import (
     BoolLiteral,
     CallExpr,
     CastExpr,
+    EnumDef,
+    EnumPattern,
     ExpressionStatement,
     FieldAccess,
     FloatLiteral,
     ForStatement,
     FunctionDef,
     Identifier,
+    IdentifierPattern,
     IfExpr,
     ImplBlock,
     IndexAccess,
     IntegerLiteral,
     LetStatement,
+    LiteralPattern,
+    MatchExpr,
     MethodCall,
     PathExpression,
     Program,
+    RangeExpr,
     ReturnStatement,
     StringLiteral,
     StructDef,
     StructExpr,
     UnaryOp,
     WhileStatement,
+    WildcardPattern,
 )
 from ferro.compiler.semantic import (
     BOOL_TYPE,
@@ -47,6 +54,7 @@ from ferro.compiler.semantic import (
     U32_TYPE,
     U64_TYPE,
     VOID_TYPE,
+    EnumSymbol,
     StructSymbol,
     SymbolTable,
     Type,
@@ -72,6 +80,9 @@ class LLVMCodeGenerator(ASTVisitor):
         # Struct type cache
         self.struct_types: dict[str, ir.IdentifiedStructType] = {}
 
+        # Enum type cache (enum name -> LLVM type for discriminant)
+        self.enum_types: dict[str, ir.IntType] = {}
+
         # Function cache
         self.functions: dict[str, ir.Function] = {}
 
@@ -81,8 +92,9 @@ class LLVMCodeGenerator(ASTVisitor):
 
     def generate(self, program: Program) -> ir.Module:
         """Generate LLVM IR for the program."""
-        # First pass: declare structs
+        # First pass: declare structs and enums
         self._declare_structs(program)
+        self._declare_enums(program)
 
         # Second pass: declare functions
         self._declare_functions(program)
@@ -100,14 +112,25 @@ class LLVMCodeGenerator(ASTVisitor):
                 if struct is not None:
                     self._create_struct_type(item.name, struct)
 
+    def _declare_enums(self, program: Program) -> None:
+        """Declare all enum types."""
+        for item in program.items:
+            if isinstance(item, EnumDef):
+                enum = self.symbol_table.resolve_enum(item.name)
+                if enum is not None:
+                    # Simple enums use i32 for the discriminant
+                    self.enum_types[item.name] = ir.IntType(32)
+
     def _create_struct_type(self, name: str, struct: StructSymbol) -> ir.IdentifiedStructType:
         """Create an LLVM struct type."""
         if name in self.struct_types:
             return self.struct_types[name]
 
         struct_type = self.module.context.get_identified_type(name)
-        field_types = [self._get_llvm_type(t) for t in struct.fields.values()]
-        struct_type.set_body(*field_types)
+        # Only set body if not already defined (handles llvmlite caching)
+        if not struct_type.elements:
+            field_types = [self._get_llvm_type(t) for t in struct.fields.values()]
+            struct_type.set_body(*field_types)
         self.struct_types[name] = struct_type
         return struct_type
 
@@ -217,6 +240,12 @@ class LLVMCodeGenerator(ASTVisitor):
                 return struct_type
             # Fallback: create opaque struct
             return self.module.context.get_identified_type(ferro_type.name)
+        elif ferro_type.kind == TypeKind.ENUM:
+            # Simple enums use i32 for the discriminant
+            enum_type = self.enum_types.get(ferro_type.name)
+            if enum_type is not None:
+                return enum_type
+            return ir.IntType(32)
         else:
             # Default to i32
             return ir.IntType(32)
@@ -306,6 +335,10 @@ class LLVMCodeGenerator(ASTVisitor):
 
     def visit_struct_def(self, node: StructDef) -> None:
         # Already handled in _declare_structs
+        pass
+
+    def visit_enum_def(self, node: EnumDef) -> None:
+        # Already handled in _declare_enums
         pass
 
     def visit_impl_block(self, node: ImplBlock) -> None:
@@ -448,9 +481,52 @@ class LLVMCodeGenerator(ASTVisitor):
         self.builder.position_at_end(end_block)
 
     def visit_for_statement(self, node: ForStatement) -> None:
-        # For now, simplified implementation
-        # TODO: Implement proper iterator support
-        pass
+        if self.builder is None or self.current_function is None:
+            return
+
+        # Handle range-based for loops
+        if isinstance(node.iterable, RangeExpr):
+            start_val = node.iterable.start.accept(self)  # type: ignore
+            end_val = node.iterable.end.accept(self)  # type: ignore
+
+            # Allocate loop variable
+            loop_var = self._create_entry_block_alloca(node.variable, ir.IntType(32))
+            self.builder.store(start_val, loop_var)
+            self.variables[node.variable] = loop_var
+
+            # Create blocks
+            cond_block = self.current_function.append_basic_block(name="for.cond")
+            body_block = self.current_function.append_basic_block(name="for.body")
+            inc_block = self.current_function.append_basic_block(name="for.inc")
+            end_block = self.current_function.append_basic_block(name="for.end")
+
+            # Jump to condition
+            self.builder.branch(cond_block)
+
+            # Condition block: check i < end
+            self.builder.position_at_end(cond_block)
+            current_val = self.builder.load(loop_var, name=node.variable)
+            cond = self.builder.icmp_signed("<", current_val, end_val, name="for.cond")
+            self.builder.cbranch(cond, body_block, end_block)
+
+            # Body block
+            self.builder.position_at_end(body_block)
+            node.body.accept(self)
+            if not self.builder.block.is_terminated:
+                self.builder.branch(inc_block)
+
+            # Increment block
+            self.builder.position_at_end(inc_block)
+            current_val = self.builder.load(loop_var, name=node.variable)
+            next_val = self.builder.add(current_val, ir.Constant(ir.IntType(32), 1), name="for.next")
+            self.builder.store(next_val, loop_var)
+            self.builder.branch(cond_block)
+
+            # End block
+            self.builder.position_at_end(end_block)
+
+            # Remove loop variable from scope
+            del self.variables[node.variable]
 
     def visit_if_expr(self, node: IfExpr) -> ir.Value:
         if self.builder is None or self.current_function is None:
@@ -493,6 +569,117 @@ class LLVMCodeGenerator(ASTVisitor):
             phi = self.builder.phi(then_value.type, name="if.result")
             phi.add_incoming(then_value, then_block)
             phi.add_incoming(else_value, else_block)
+            return phi
+
+        return ir.Constant(ir.IntType(32), 0)
+
+    def visit_match_expr(self, node: MatchExpr) -> ir.Value:
+        if self.builder is None or self.current_function is None:
+            return ir.Constant(ir.IntType(32), 0)
+
+        # Evaluate the scrutinee
+        scrutinee = node.value.accept(self)  # type: ignore
+
+        # Create merge block for after match
+        merge_block = self.current_function.append_basic_block(name="match.merge")
+
+        # Track incoming values for phi node
+        incoming: list[tuple[ir.Value, ir.Block]] = []
+
+        # Create blocks for each arm
+        arm_blocks: list[ir.Block] = []
+        for i, arm in enumerate(node.arms):
+            arm_blocks.append(self.current_function.append_basic_block(name=f"match.arm{i}"))
+
+        # Default block for unmatched cases (shouldn't happen with exhaustive match)
+        default_block = self.current_function.append_basic_block(name="match.default")
+
+        # Generate pattern matching code
+        current_block = self.builder.block
+        for i, arm in enumerate(node.arms):
+            # Position at current decision block
+            self.builder.position_at_end(current_block)
+
+            # Check if this is a wildcard or identifier pattern (always matches)
+            is_catch_all = isinstance(arm.pattern, (WildcardPattern, IdentifierPattern))
+
+            if is_catch_all:
+                # Catch-all pattern - unconditional branch
+                self.builder.branch(arm_blocks[i])
+            elif isinstance(arm.pattern, LiteralPattern):
+                # Literal pattern - compare scrutinee with literal
+                literal_val = arm.pattern.value.accept(self)  # type: ignore
+                cond = self.builder.icmp_signed("==", scrutinee, literal_val, name=f"match.cmp{i}")
+
+                # If match, go to arm block; otherwise try next arm
+                next_block = arm_blocks[i + 1] if i + 1 < len(arm_blocks) else default_block
+                self.builder.cbranch(cond, arm_blocks[i], next_block)
+                current_block = next_block
+            elif isinstance(arm.pattern, EnumPattern):
+                # Enum pattern - compare discriminant
+                enum = self.symbol_table.resolve_enum(arm.pattern.enum_name)
+                if enum is not None:
+                    variant = enum.variants.get(arm.pattern.variant_name)
+                    if variant is not None:
+                        discriminant = ir.Constant(ir.IntType(32), variant.index)
+                        cond = self.builder.icmp_signed("==", scrutinee, discriminant, name=f"match.cmp{i}")
+
+                        next_block = arm_blocks[i + 1] if i + 1 < len(arm_blocks) else default_block
+                        self.builder.cbranch(cond, arm_blocks[i], next_block)
+                        current_block = next_block
+                    else:
+                        # Invalid variant, skip to next
+                        next_block = arm_blocks[i + 1] if i + 1 < len(arm_blocks) else default_block
+                        self.builder.branch(next_block)
+                        current_block = next_block
+                else:
+                    next_block = arm_blocks[i + 1] if i + 1 < len(arm_blocks) else default_block
+                    self.builder.branch(next_block)
+                    current_block = next_block
+            else:
+                # Unknown pattern type - branch to next
+                next_block = arm_blocks[i + 1] if i + 1 < len(arm_blocks) else default_block
+                self.builder.branch(next_block)
+                current_block = next_block
+
+        # Generate arm bodies
+        for i, arm in enumerate(node.arms):
+            self.builder.position_at_end(arm_blocks[i])
+
+            # Bind pattern variables
+            if isinstance(arm.pattern, IdentifierPattern):
+                # Bind the entire scrutinee to the variable
+                alloca = self._create_entry_block_alloca(arm.pattern.name, scrutinee.type)
+                self.builder.store(scrutinee, alloca)
+                self.variables[arm.pattern.name] = alloca
+
+            # Generate body
+            arm_value = arm.body.accept(self)  # type: ignore
+
+            # Unbind pattern variables
+            if isinstance(arm.pattern, IdentifierPattern):
+                del self.variables[arm.pattern.name]
+
+            # Branch to merge (if not already terminated)
+            if not self.builder.block.is_terminated:
+                incoming.append((arm_value, self.builder.block))
+                self.builder.branch(merge_block)
+
+        # Default block - return zero (shouldn't be reached with exhaustive match)
+        self.builder.position_at_end(default_block)
+        if not default_block.is_terminated:
+            default_value = ir.Constant(ir.IntType(32), 0)
+            incoming.append((default_value, default_block))
+            self.builder.branch(merge_block)
+
+        # Merge block
+        self.builder.position_at_end(merge_block)
+
+        # Create phi node if we have incoming values
+        if incoming and incoming[0][0].type != ir.VoidType():
+            phi = self.builder.phi(incoming[0][0].type, name="match.result")
+            for value, block in incoming:
+                phi.add_incoming(value, block)
             return phi
 
         return ir.Constant(ir.IntType(32), 0)
@@ -547,12 +734,28 @@ class LLVMCodeGenerator(ASTVisitor):
         return ir.Constant(ir.IntType(32), 0)
 
     def visit_path_expression(self, node: PathExpression) -> ir.Value:
-        # Handle Type::method paths
+        # Handle Type::method or Type::variant paths
         if len(node.segments) >= 2:
-            mangled_name = f"{node.segments[0]}_{node.segments[1]}"
+            type_name = node.segments[0]
+            member_name = node.segments[1]
+
+            # Check for struct static methods
+            mangled_name = f"{type_name}_{member_name}"
             func = self.functions.get(mangled_name)
             if func is not None:
                 return func
+
+            # Check for enum variants
+            enum = self.symbol_table.resolve_enum(type_name)
+            if enum is not None:
+                variant = enum.variants.get(member_name)
+                if variant is not None:
+                    # Unit variants return the discriminant as an i32
+                    if len(variant.fields) == 0:
+                        return ir.Constant(ir.IntType(32), variant.index)
+                    # Tuple variants are handled in visit_call_expr
+                    # Return a marker value for now
+                    return ir.Constant(ir.IntType(32), variant.index)
 
         return ir.Constant(ir.IntType(32), 0)
 
@@ -688,6 +891,50 @@ class LLVMCodeGenerator(ASTVisitor):
                     new_val = self.builder.sdiv(old_val, value)
                     self.builder.store(new_val, alloca)
 
+        elif isinstance(node.target, IndexAccess):
+            # Handle array element assignment: arr[i] = value
+            index = node.target.index.accept(self)  # type: ignore
+            if isinstance(node.target.object, Identifier):
+                alloca = self.variables.get(node.target.object.name)
+                if alloca is not None and isinstance(alloca.type, ir.PointerType):
+                    pointee = alloca.type.pointee
+                    if isinstance(pointee, ir.ArrayType):
+                        # GEP into array: [0, index]
+                        ptr = self.builder.gep(
+                            alloca,
+                            [ir.Constant(ir.IntType(32), 0), index],
+                            name="idx.ptr",
+                        )
+                        if node.operator == "=":
+                            self.builder.store(value, ptr)
+                        elif node.operator == "+=":
+                            old_val = self.builder.load(ptr)
+                            new_val = self.builder.add(old_val, value)
+                            self.builder.store(new_val, ptr)
+                        elif node.operator == "-=":
+                            old_val = self.builder.load(ptr)
+                            new_val = self.builder.sub(old_val, value)
+                            self.builder.store(new_val, ptr)
+
+        elif isinstance(node.target, UnaryOp) and node.target.operator == "*":
+            # Handle dereference assignment: *ptr = value
+            # Get the pointer value (not dereferenced)
+            if isinstance(node.target.operand, Identifier):
+                alloca = self.variables.get(node.target.operand.name)
+                if alloca is not None:
+                    # Load the pointer value
+                    ptr = self.builder.load(alloca, name="ptr")
+                    if node.operator == "=":
+                        self.builder.store(value, ptr)
+                    elif node.operator == "+=":
+                        old_val = self.builder.load(ptr)
+                        new_val = self.builder.add(old_val, value)
+                        self.builder.store(new_val, ptr)
+                    elif node.operator == "-=":
+                        old_val = self.builder.load(ptr)
+                        new_val = self.builder.sub(old_val, value)
+                        self.builder.store(new_val, ptr)
+
         return value
 
     def visit_field_access(self, node: FieldAccess) -> ir.Value:
@@ -732,10 +979,34 @@ class LLVMCodeGenerator(ASTVisitor):
         if self.builder is None:
             return ir.Constant(ir.IntType(32), 0)
 
-        array = node.object.accept(self)  # type: ignore
         index = node.index.accept(self)  # type: ignore
 
-        # GEP into array
+        # For array indexing, we need the pointer to the array, not the loaded value
+        # Check if object is an identifier referencing an array alloca
+        if isinstance(node.object, Identifier):
+            alloca = self.variables.get(node.object.name)
+            if alloca is not None:
+                # Check if it's a pointer to an array type
+                if isinstance(alloca.type, ir.PointerType):
+                    pointee = alloca.type.pointee
+                    if isinstance(pointee, ir.ArrayType):
+                        # GEP into array: [0, index]
+                        ptr = self.builder.gep(
+                            alloca,
+                            [ir.Constant(ir.IntType(32), 0), index],
+                            name="idx.ptr",
+                        )
+                        return self.builder.load(ptr, name="idx.val")
+                    elif isinstance(pointee, ir.PointerType):
+                        # Pointer to pointer (e.g., loaded pointer)
+                        loaded_ptr = self.builder.load(alloca)
+                        ptr = self.builder.gep(loaded_ptr, [index], name="idx.ptr")
+                        return self.builder.load(ptr, name="idx.val")
+
+        # Fall back to old behavior for other cases
+        array = node.object.accept(self)  # type: ignore
+
+        # GEP into pointer
         if isinstance(array.type, ir.PointerType):
             ptr = self.builder.gep(array, [index], name="idx.ptr")
             return self.builder.load(ptr, name="idx.val")
@@ -885,6 +1156,11 @@ class LLVMCodeGenerator(ASTVisitor):
             return self.builder.fptrunc(value, llvm_target, name="casttmp")
 
         return value
+
+    def visit_range_expr(self, node: RangeExpr) -> ir.Value:
+        # Range expressions are handled directly in for loops
+        # If used elsewhere, return a dummy value for now
+        return ir.Constant(ir.IntType(32), 0)
 
 
 def generate_ir(program: Program, symbol_table: SymbolTable, module_name: str = "ferro_module") -> ir.Module:

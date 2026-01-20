@@ -1,0 +1,155 @@
+// Vec - A growable array type
+//
+// Vec<T> is a dynamically-sized array that can grow and shrink.
+// It stores elements contiguously in memory.
+
+use alloc::{alloc, realloc, free, memcpy};
+
+// A growable array type
+pub struct Vec<T> {
+    // Pointer to the data
+    data: *T,
+    // Number of elements currently stored
+    len: i64,
+    // Total capacity (number of elements that can be stored)
+    capacity: i64,
+}
+
+impl Vec<T> {
+    // Create a new empty Vec
+    pub fn new() -> Vec<T> {
+        return Vec {
+            data: 0 as *T,  // null pointer
+            len: 0,
+            capacity: 0,
+        };
+    }
+
+    // Create a new Vec with the specified capacity
+    pub fn with_capacity(capacity: i64) -> Vec<T> {
+        let size = capacity * 8;  // sizeof(T) assumed to be 8 for now
+        let data = alloc(size) as *T;
+        return Vec {
+            data: data,
+            len: 0,
+            capacity: capacity,
+        };
+    }
+
+    // Get the number of elements in the Vec
+    pub fn len(&self) -> i64 {
+        return self.len;
+    }
+
+    // Check if the Vec is empty
+    pub fn is_empty(&self) -> bool {
+        return self.len == 0;
+    }
+
+    // Get the capacity of the Vec
+    pub fn capacity(&self) -> i64 {
+        return self.capacity;
+    }
+
+    // Push an element to the end of the Vec
+    pub fn push(&mut self, value: T) {
+        if self.len == self.capacity {
+            self.grow();
+        }
+        // Write the value at the end
+        let ptr = self.data as i64 + self.len * 8;
+        let dest = ptr as *T;
+        *dest = value;
+        self.len = self.len + 1;
+    }
+
+    // Pop an element from the end of the Vec
+    // Returns the element if the Vec is not empty
+    pub fn pop(&mut self) -> T {
+        if self.len == 0 {
+            // In a real implementation, this would return Option<T>
+            // For now, we panic or return a default value
+        }
+        self.len = self.len - 1;
+        let ptr = self.data as i64 + self.len * 8;
+        let src = ptr as *T;
+        return *src;
+    }
+
+    // Get an element at the specified index
+    pub fn get(&self, index: i64) -> &T {
+        if index < 0 || index >= self.len {
+            // Bounds check - would panic in real implementation
+        }
+        let ptr = self.data as i64 + index * 8;
+        return (ptr as *T) as &T;
+    }
+
+    // Get a mutable reference to an element at the specified index
+    pub fn get_mut(&mut self, index: i64) -> &mut T {
+        if index < 0 || index >= self.len {
+            // Bounds check - would panic in real implementation
+        }
+        let ptr = self.data as i64 + index * 8;
+        return (ptr as *T) as &mut T;
+    }
+
+    // Set an element at the specified index
+    pub fn set(&mut self, index: i64, value: T) {
+        if index < 0 || index >= self.len {
+            // Bounds check - would panic in real implementation
+        }
+        let ptr = self.data as i64 + index * 8;
+        let dest = ptr as *T;
+        *dest = value;
+    }
+
+    // Clear all elements from the Vec
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    // Reserve capacity for at least `additional` more elements
+    pub fn reserve(&mut self, additional: i64) {
+        let required = self.len + additional;
+        if required > self.capacity {
+            let new_capacity = required;
+            if new_capacity < self.capacity * 2 {
+                new_capacity = self.capacity * 2;
+            }
+            self.resize_to(new_capacity);
+        }
+    }
+
+    // Internal: grow the Vec when capacity is exceeded
+    fn grow(&mut self) {
+        let new_capacity = if self.capacity == 0 {
+            4  // Start with capacity of 4
+        } else {
+            self.capacity * 2  // Double the capacity
+        };
+        self.resize_to(new_capacity);
+    }
+
+    // Internal: resize to a specific capacity
+    fn resize_to(&mut self, new_capacity: i64) {
+        let new_size = new_capacity * 8;
+        if self.data as i64 == 0 {
+            self.data = alloc(new_size) as *T;
+        } else {
+            self.data = realloc(self.data as *i8, new_size) as *T;
+        }
+        self.capacity = new_capacity;
+    }
+}
+
+// Drop implementation to free memory when Vec goes out of scope
+// (This would be called automatically with proper drop semantics)
+pub fn drop_vec<T>(v: &mut Vec<T>) {
+    if v.data as i64 != 0 {
+        free(v.data as *i8);
+        v.data = 0 as *T;
+        v.len = 0;
+        v.capacity = 0;
+    }
+}

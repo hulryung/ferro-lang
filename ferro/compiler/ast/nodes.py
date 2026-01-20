@@ -111,6 +111,15 @@ class FunctionType(TypeNode):
         return visitor.visit_function_type(self)
 
 
+@dataclass
+class TypeParameter:
+    """Generic type parameter (e.g., T in fn foo<T>)."""
+
+    name: str
+    bounds: list["NamedType"] = field(default_factory=list)  # Trait bounds
+    location: Optional[SourceLocation] = None
+
+
 # Literal expressions
 
 
@@ -300,6 +309,18 @@ class StructExpr(Expression):
 
 
 @dataclass
+class RangeExpr(Expression):
+    """Range expression (0..10 or 0..=10)."""
+
+    start: Expression
+    end: Expression
+    inclusive: bool = False
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_range_expr(self)
+
+
+@dataclass
 class IfExpr(Expression):
     """If expression (if cond { ... } else { ... })."""
 
@@ -331,6 +352,88 @@ class CastExpr(Expression):
 
     def accept(self, visitor: "ASTVisitor") -> object:
         return visitor.visit_cast_expr(self)
+
+
+@dataclass
+class ClosureExpr(Expression):
+    """Closure expression (|x, y| x + y or |x: i32| -> i32 { x + 1 })."""
+
+    parameters: list["Parameter"]
+    return_type: Optional[TypeNode]
+    body: Expression
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_closure_expr(self)
+
+
+# Pattern types for match expressions
+
+
+@dataclass
+class Pattern(ASTNode):
+    """Base class for match patterns."""
+
+    pass
+
+
+@dataclass
+class WildcardPattern(Pattern):
+    """Wildcard pattern (_)."""
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_wildcard_pattern(self)
+
+
+@dataclass
+class IdentifierPattern(Pattern):
+    """Identifier pattern that binds a variable."""
+
+    name: str
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_identifier_pattern(self)
+
+
+@dataclass
+class LiteralPattern(Pattern):
+    """Literal pattern (42, true, etc.)."""
+
+    value: Expression
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_literal_pattern(self)
+
+
+@dataclass
+class EnumPattern(Pattern):
+    """Enum variant pattern (Option::Some(x), Color::Red)."""
+
+    enum_name: str
+    variant_name: str
+    bindings: list["Pattern"] = field(default_factory=list)  # For tuple variants
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_enum_pattern(self)
+
+
+@dataclass
+class MatchArm:
+    """A single arm in a match expression."""
+
+    pattern: Pattern
+    body: Expression
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class MatchExpr(Expression):
+    """Match expression (match x { ... })."""
+
+    value: Expression
+    arms: list[MatchArm]
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_match_expr(self)
 
 
 # Statements
@@ -400,7 +503,7 @@ class Parameter:
     """Function parameter."""
 
     name: str
-    type_annotation: TypeNode
+    type_annotation: Optional[TypeNode]  # Optional for closure params with type inference
     mutable: bool = False
     location: Optional[SourceLocation] = None
 
@@ -413,12 +516,27 @@ class FunctionDef(ASTNode):
     parameters: list[Parameter]
     return_type: Optional[TypeNode]
     body: BlockExpr
+    type_parameters: list[TypeParameter] = field(default_factory=list)
     is_public: bool = False
     is_method: bool = False
     self_param: Optional[str] = None  # None, "self", "&self", "&mut self"
 
     def accept(self, visitor: "ASTVisitor") -> object:
         return visitor.visit_function_def(self)
+
+
+@dataclass
+class ExternFunctionDecl(ASTNode):
+    """External function declaration (no body)."""
+
+    name: str
+    parameters: list[Parameter]
+    return_type: Optional[TypeNode]
+    is_public: bool = False
+    link_name: Optional[str] = None  # Optional C name for linking
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_extern_function_decl(self)
 
 
 @dataclass
@@ -437,10 +555,57 @@ class StructDef(ASTNode):
 
     name: str
     fields: list[StructField]
+    type_parameters: list[TypeParameter] = field(default_factory=list)
     is_public: bool = False
 
     def accept(self, visitor: "ASTVisitor") -> object:
         return visitor.visit_struct_def(self)
+
+
+@dataclass
+class EnumVariant:
+    """Enum variant."""
+
+    name: str
+    fields: list[TypeNode] = field(default_factory=list)  # For tuple variants like Some(T)
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class EnumDef(ASTNode):
+    """Enum definition."""
+
+    name: str
+    variants: list[EnumVariant]
+    is_public: bool = False
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_enum_def(self)
+
+
+@dataclass
+class TraitMethodSig:
+    """Method signature in a trait definition (no body)."""
+
+    name: str
+    parameters: list[Parameter]
+    return_type: Optional[TypeNode]
+    self_param: Optional[str] = None  # None, "self", "&self", "&mut self"
+    type_parameters: list[TypeParameter] = field(default_factory=list)
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class TraitDef(ASTNode):
+    """Trait definition."""
+
+    name: str
+    methods: list[TraitMethodSig]
+    type_parameters: list[TypeParameter] = field(default_factory=list)
+    is_public: bool = False
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_trait_def(self)
 
 
 @dataclass
@@ -453,6 +618,39 @@ class ImplBlock(ASTNode):
 
     def accept(self, visitor: "ASTVisitor") -> object:
         return visitor.visit_impl_block(self)
+
+
+@dataclass
+class UseItem:
+    """A single item in a use statement."""
+
+    name: str
+    alias: Optional[str] = None  # For `use foo::bar as baz`
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class UseStatement(ASTNode):
+    """Use statement for importing items (use foo::bar, use foo::{A, B})."""
+
+    path: list[str]  # The module path (e.g., ["std", "io"])
+    items: list[UseItem]  # Items to import (empty means import the last path segment)
+    is_glob: bool = False  # For `use foo::*`
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_use_statement(self)
+
+
+@dataclass
+class ModuleDef(ASTNode):
+    """Module definition (mod foo { ... } or mod foo;)."""
+
+    name: str
+    items: Optional[list[ASTNode]] = None  # None for external module declarations (mod foo;)
+    is_public: bool = False
+
+    def accept(self, visitor: "ASTVisitor") -> object:
+        return visitor.visit_module_def(self)
 
 
 @dataclass
@@ -543,6 +741,9 @@ class ASTVisitor(ABC):
     def visit_struct_expr(self, node: StructExpr) -> object:
         return None
 
+    def visit_range_expr(self, node: RangeExpr) -> object:
+        return None
+
     def visit_if_expr(self, node: IfExpr) -> object:
         return None
 
@@ -550,6 +751,25 @@ class ASTVisitor(ABC):
         return None
 
     def visit_cast_expr(self, node: CastExpr) -> object:
+        return None
+
+    def visit_closure_expr(self, node: "ClosureExpr") -> object:
+        return None
+
+    def visit_match_expr(self, node: "MatchExpr") -> object:
+        return None
+
+    # Patterns
+    def visit_wildcard_pattern(self, node: "WildcardPattern") -> object:
+        return None
+
+    def visit_identifier_pattern(self, node: "IdentifierPattern") -> object:
+        return None
+
+    def visit_literal_pattern(self, node: "LiteralPattern") -> object:
+        return None
+
+    def visit_enum_pattern(self, node: "EnumPattern") -> object:
         return None
 
     # Statements
@@ -572,10 +792,25 @@ class ASTVisitor(ABC):
     def visit_function_def(self, node: FunctionDef) -> object:
         return None
 
+    def visit_extern_function_decl(self, node: "ExternFunctionDecl") -> object:
+        return None
+
     def visit_struct_def(self, node: StructDef) -> object:
         return None
 
+    def visit_enum_def(self, node: "EnumDef") -> object:
+        return None
+
+    def visit_trait_def(self, node: "TraitDef") -> object:
+        return None
+
     def visit_impl_block(self, node: ImplBlock) -> object:
+        return None
+
+    def visit_use_statement(self, node: "UseStatement") -> object:
+        return None
+
+    def visit_module_def(self, node: "ModuleDef") -> object:
         return None
 
     def visit_program(self, node: Program) -> object:

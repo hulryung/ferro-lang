@@ -1,0 +1,42 @@
+// Memory allocation primitives for Ferro
+// These wrap the C runtime allocator functions
+
+// External memory functions from the Ferro runtime
+extern fn ferro_alloc(size: i64) -> *i8;
+extern fn ferro_realloc(ptr: *i8, new_size: i64) -> *i8;
+extern fn ferro_free(ptr: *i8);
+extern fn ferro_memcpy(dest: *i8, src: *i8, size: i64);
+extern fn ferro_memset(dest: *i8, value: i8, size: i64);
+extern fn ferro_panic(msg: *i8, len: i64);
+
+// Allocate memory of the given size in bytes
+// Returns a null pointer if allocation fails
+pub fn alloc(size: i64) -> *i8 {
+    return ferro_alloc(size);
+}
+
+// Reallocate memory to a new size
+// Returns a null pointer if reallocation fails
+pub fn realloc(ptr: *i8, new_size: i64) -> *i8 {
+    return ferro_realloc(ptr, new_size);
+}
+
+// Free previously allocated memory
+pub fn free(ptr: *i8) {
+    ferro_free(ptr);
+}
+
+// Copy memory from src to dest
+pub fn memcpy(dest: *i8, src: *i8, size: i64) {
+    ferro_memcpy(dest, src, size);
+}
+
+// Set memory to a specific value
+pub fn memset(dest: *i8, value: i8, size: i64) {
+    ferro_memset(dest, value, size);
+}
+
+// Panic with a message and abort the program
+pub fn panic(msg: *i8, len: i64) {
+    ferro_panic(msg, len);
+}

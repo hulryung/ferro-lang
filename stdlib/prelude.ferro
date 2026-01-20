@@ -1,0 +1,15 @@
+// Prelude - Common imports for Ferro programs
+//
+// The prelude module is automatically imported in all Ferro programs.
+// It provides access to commonly used types and functions.
+
+// Re-export common types
+pub use collections::Vec;
+pub use collections::HashMap;
+pub use string::String;
+
+// Re-export I/O functions
+pub use io::{print, println, print_i64, print_f64};
+
+// Re-export allocation functions (for advanced use)
+pub use alloc::{alloc, free, panic};

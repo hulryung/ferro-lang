@@ -53,6 +53,7 @@ class FerroLexer:
     t_LBRACKET = r"\["
     t_RBRACKET = r"\]"
     t_COMMA = r","
+    t_DOTDOT = r"\.\."
     t_DOT = r"\."
     t_SEMICOLON = r";"
 
@@ -258,6 +259,10 @@ class FerroLexer:
 
     def t_IDENTIFIER(self, t: Any) -> Any:
         r"[a-zA-Z_][a-zA-Z0-9_]*"
+        # Check for underscore wildcard pattern
+        if t.value == "_":
+            t.type = "UNDERSCORE"
+            return t
         # Check if it's a keyword or primitive type
         t.type = self.reserved.get(t.value, "IDENTIFIER")
         return t

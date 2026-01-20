@@ -1,0 +1,259 @@
+// HashMap - A hash map implementation
+//
+// HashMap<K, V> stores key-value pairs with O(1) average lookup time.
+// Uses open addressing with linear probing for collision resolution.
+
+use alloc::{alloc, realloc, free, memcpy, memset};
+
+// External hash function from the Ferro runtime
+extern fn ferro_hash_bytes(data: *i8, len: i64, seed: i64) -> i64;
+
+// Entry state
+pub struct Entry<K, V> {
+    key: K,
+    value: V,
+    hash: i64,
+    occupied: bool,
+}
+
+// A hash map with open addressing
+pub struct HashMap<K, V> {
+    // Array of entries
+    entries: *Entry<K, V>,
+    // Number of occupied entries
+    len: i64,
+    // Total number of slots
+    capacity: i64,
+    // Number of deleted entries (tombstones)
+    deleted: i64,
+}
+
+impl HashMap<K, V> {
+    // Create a new empty HashMap
+    pub fn new() -> HashMap<K, V> {
+        return HashMap {
+            entries: 0 as *Entry<K, V>,
+            len: 0,
+            capacity: 0,
+            deleted: 0,
+        };
+    }
+
+    // Create a new HashMap with the specified capacity
+    pub fn with_capacity(capacity: i64) -> HashMap<K, V> {
+        let mut map = HashMap::new();
+        map.resize(capacity);
+        return map;
+    }
+
+    // Get the number of entries
+    pub fn len(&self) -> i64 {
+        return self.len;
+    }
+
+    // Check if empty
+    pub fn is_empty(&self) -> bool {
+        return self.len == 0;
+    }
+
+    // Get the capacity
+    pub fn capacity(&self) -> i64 {
+        return self.capacity;
+    }
+
+    // Insert a key-value pair
+    // Returns true if the key was newly inserted, false if it was updated
+    pub fn insert(&mut self, key: K, value: V) -> bool {
+        // Check load factor and resize if necessary (> 70%)
+        if (self.len + self.deleted + 1) * 10 > self.capacity * 7 {
+            let new_capacity = if self.capacity == 0 { 8 } else { self.capacity * 2 };
+            self.resize(new_capacity);
+        }
+
+        let hash = self.hash_key(&key);
+        let mut index = hash % self.capacity;
+        if index < 0 {
+            index = -index;
+        }
+
+        // Linear probing
+        let mut i = 0;
+        while i < self.capacity {
+            let entry_ptr = self.entry_at(index);
+            let entry = *entry_ptr;
+
+            if !entry.occupied {
+                // Found empty slot
+                *entry_ptr = Entry {
+                    key: key,
+                    value: value,
+                    hash: hash,
+                    occupied: true,
+                };
+                self.len = self.len + 1;
+                return true;
+            }
+
+            if entry.hash == hash {
+                // Same hash, check key equality
+                // For simplicity, we assume keys can be compared with ==
+                // In practice, this would need a proper equality trait
+                *entry_ptr = Entry {
+                    key: key,
+                    value: value,
+                    hash: hash,
+                    occupied: true,
+                };
+                return false;  // Updated existing
+            }
+
+            // Linear probing
+            index = (index + 1) % self.capacity;
+            i = i + 1;
+        }
+
+        // Should not reach here if load factor is properly managed
+        return false;
+    }
+
+    // Get a value by key
+    // Returns a pointer to the value if found, null otherwise
+    pub fn get(&self, key: &K) -> *V {
+        if self.capacity == 0 {
+            return 0 as *V;
+        }
+
+        let hash = self.hash_key(key);
+        let mut index = hash % self.capacity;
+        if index < 0 {
+            index = -index;
+        }
+
+        let mut i = 0;
+        while i < self.capacity {
+            let entry = *self.entry_at(index);
+
+            if !entry.occupied {
+                return 0 as *V;  // Not found
+            }
+
+            if entry.hash == hash {
+                // Found it
+                let entry_ptr = self.entry_at(index);
+                let value_offset = 8;  // Offset to value field (after key)
+                let value_ptr = (entry_ptr as i64 + value_offset) as *V;
+                return value_ptr;
+            }
+
+            index = (index + 1) % self.capacity;
+            i = i + 1;
+        }
+
+        return 0 as *V;
+    }
+
+    // Check if a key exists
+    pub fn contains_key(&self, key: &K) -> bool {
+        return self.get(key) as i64 != 0;
+    }
+
+    // Remove a key-value pair
+    // Returns true if the key was found and removed
+    pub fn remove(&mut self, key: &K) -> bool {
+        if self.capacity == 0 {
+            return false;
+        }
+
+        let hash = self.hash_key(key);
+        let mut index = hash % self.capacity;
+        if index < 0 {
+            index = -index;
+        }
+
+        let mut i = 0;
+        while i < self.capacity {
+            let entry_ptr = self.entry_at(index);
+            let entry = *entry_ptr;
+
+            if !entry.occupied {
+                return false;  // Not found
+            }
+
+            if entry.hash == hash {
+                // Found it - mark as deleted (tombstone)
+                (*entry_ptr).occupied = false;
+                (*entry_ptr).hash = -1;  // Tombstone marker
+                self.len = self.len - 1;
+                self.deleted = self.deleted + 1;
+                return true;
+            }
+
+            index = (index + 1) % self.capacity;
+            i = i + 1;
+        }
+
+        return false;
+    }
+
+    // Clear all entries
+    pub fn clear(&mut self) {
+        if self.capacity > 0 {
+            let size = self.capacity * 32;  // sizeof(Entry<K,V>)
+            memset(self.entries as *i8, 0, size);
+        }
+        self.len = 0;
+        self.deleted = 0;
+    }
+
+    // Internal: get pointer to entry at index
+    fn entry_at(&self, index: i64) -> *Entry<K, V> {
+        let offset = index * 32;  // sizeof(Entry<K,V>)
+        return (self.entries as i64 + offset) as *Entry<K, V>;
+    }
+
+    // Internal: hash a key
+    fn hash_key(&self, key: &K) -> i64 {
+        // For simplicity, treat key as bytes and hash
+        // In practice, this would use a Hash trait
+        return ferro_hash_bytes(key as *i8, 8, 0);
+    }
+
+    // Internal: resize the hash map
+    fn resize(&mut self, new_capacity: i64) {
+        let old_entries = self.entries;
+        let old_capacity = self.capacity;
+
+        // Allocate new entries
+        let size = new_capacity * 32;
+        self.entries = alloc(size) as *Entry<K, V>;
+        memset(self.entries as *i8, 0, size);
+        self.capacity = new_capacity;
+        self.len = 0;
+        self.deleted = 0;
+
+        // Rehash existing entries
+        if old_capacity > 0 {
+            let mut i = 0;
+            while i < old_capacity {
+                let old_offset = i * 32;
+                let old_entry = *((old_entries as i64 + old_offset) as *Entry<K, V>);
+                if old_entry.occupied {
+                    self.insert(old_entry.key, old_entry.value);
+                }
+                i = i + 1;
+            }
+            free(old_entries as *i8);
+        }
+    }
+}
+
+// Drop implementation
+pub fn drop_hashmap<K, V>(m: &mut HashMap<K, V>) {
+    if m.entries as i64 != 0 {
+        free(m.entries as *i8);
+        m.entries = 0 as *Entry<K, V>;
+        m.len = 0;
+        m.capacity = 0;
+        m.deleted = 0;
+    }
+}

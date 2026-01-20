@@ -1,0 +1,171 @@
+// String - A growable UTF-8 encoded string type
+//
+// String is a heap-allocated, growable string type.
+// It stores UTF-8 encoded text.
+
+use alloc::{alloc, realloc, free, memcpy, memset};
+
+// External string functions from the Ferro runtime
+extern fn ferro_str_len(str: *i8) -> i64;
+extern fn ferro_str_cmp(a: *i8, a_len: i64, b: *i8, b_len: i64) -> i32;
+
+// A growable string type
+pub struct String {
+    // Pointer to the UTF-8 data
+    data: *i8,
+    // Number of bytes (not characters)
+    len: i64,
+    // Total capacity in bytes
+    capacity: i64,
+}
+
+impl String {
+    // Create a new empty String
+    pub fn new() -> String {
+        return String {
+            data: 0 as *i8,
+            len: 0,
+            capacity: 0,
+        };
+    }
+
+    // Create a new String with the specified capacity
+    pub fn with_capacity(capacity: i64) -> String {
+        let data = alloc(capacity) as *i8;
+        return String {
+            data: data,
+            len: 0,
+            capacity: capacity,
+        };
+    }
+
+    // Create a String from a byte slice
+    pub fn from_bytes(bytes: *i8, len: i64) -> String {
+        let mut s = String::with_capacity(len);
+        memcpy(s.data, bytes, len);
+        s.len = len;
+        return s;
+    }
+
+    // Get the length in bytes
+    pub fn len(&self) -> i64 {
+        return self.len;
+    }
+
+    // Check if the string is empty
+    pub fn is_empty(&self) -> bool {
+        return self.len == 0;
+    }
+
+    // Get the capacity
+    pub fn capacity(&self) -> i64 {
+        return self.capacity;
+    }
+
+    // Get a pointer to the underlying bytes
+    pub fn as_ptr(&self) -> *i8 {
+        return self.data;
+    }
+
+    // Push a single byte to the string
+    pub fn push_byte(&mut self, b: i8) {
+        if self.len == self.capacity {
+            self.grow();
+        }
+        let ptr = self.data as i64 + self.len;
+        let dest = ptr as *i8;
+        *dest = b;
+        self.len = self.len + 1;
+    }
+
+    // Push a character (assuming ASCII for simplicity)
+    pub fn push_char(&mut self, c: char) {
+        self.push_byte(c as i8);
+    }
+
+    // Append another string
+    pub fn push_str(&mut self, other: &String) {
+        self.reserve(other.len);
+        let dest_ptr = self.data as i64 + self.len;
+        memcpy(dest_ptr as *i8, other.data, other.len);
+        self.len = self.len + other.len;
+    }
+
+    // Append bytes
+    pub fn push_bytes(&mut self, bytes: *i8, len: i64) {
+        self.reserve(len);
+        let dest_ptr = self.data as i64 + self.len;
+        memcpy(dest_ptr as *i8, bytes, len);
+        self.len = self.len + len;
+    }
+
+    // Clear the string
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    // Reserve capacity for at least `additional` more bytes
+    pub fn reserve(&mut self, additional: i64) {
+        let required = self.len + additional;
+        if required > self.capacity {
+            let new_capacity = required;
+            if new_capacity < self.capacity * 2 {
+                new_capacity = self.capacity * 2;
+            }
+            self.resize_to(new_capacity);
+        }
+    }
+
+    // Compare with another string
+    // Returns -1 if self < other, 0 if equal, 1 if self > other
+    pub fn cmp(&self, other: &String) -> i32 {
+        return ferro_str_cmp(self.data, self.len, other.data, other.len);
+    }
+
+    // Check equality with another string
+    pub fn eq(&self, other: &String) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        return self.cmp(other) == 0;
+    }
+
+    // Get a byte at the specified index
+    pub fn byte_at(&self, index: i64) -> i8 {
+        if index < 0 || index >= self.len {
+            // Bounds check - would panic in real implementation
+        }
+        let ptr = self.data as i64 + index;
+        return *(ptr as *i8);
+    }
+
+    // Internal: grow the string
+    fn grow(&mut self) {
+        let new_capacity = if self.capacity == 0 {
+            16  // Start with capacity of 16 bytes
+        } else {
+            self.capacity * 2
+        };
+        self.resize_to(new_capacity);
+    }
+
+    // Internal: resize to a specific capacity
+    fn resize_to(&mut self, new_capacity: i64) {
+        if self.data as i64 == 0 {
+            self.data = alloc(new_capacity) as *i8;
+        } else {
+            self.data = realloc(self.data, new_capacity) as *i8;
+        }
+        self.capacity = new_capacity;
+    }
+}
+
+// Drop implementation
+pub fn drop_string(s: &mut String) {
+    if s.data as i64 != 0 {
+        free(s.data);
+        s.data = 0 as *i8;
+        s.len = 0;
+        s.capacity = 0;
+    }
+}

@@ -16,6 +16,8 @@ from .symbols import (
     U64_TYPE,
     UNKNOWN_TYPE,
     VOID_TYPE,
+    EnumSymbol,
+    EnumVariantSymbol,
     FunctionSymbol,
     Scope,
     StructSymbol,
@@ -27,11 +29,14 @@ from .symbols import (
     type_from_node,
 )
 from .type_checker import TypeError, TypeChecker, type_check
+from .borrow_checker import BorrowChecker, BorrowError, BorrowState
 
 __all__ = [
     # Symbols
     "Symbol",
     "SymbolKind",
+    "EnumSymbol",
+    "EnumVariantSymbol",
     "FunctionSymbol",
     "StructSymbol",
     "Scope",
@@ -59,4 +64,8 @@ __all__ = [
     "TypeError",
     "TypeChecker",
     "type_check",
+    # Borrow checker
+    "BorrowChecker",
+    "BorrowError",
+    "BorrowState",
 ]

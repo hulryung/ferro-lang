@@ -1,0 +1,12 @@
+// Collections module
+//
+// This module provides common collection types:
+// - Vec<T> - A growable array
+// - HashMap<K, V> - A hash map
+
+pub mod vec;
+pub mod hashmap;
+
+// Re-export main types
+pub use vec::Vec;
+pub use hashmap::HashMap;

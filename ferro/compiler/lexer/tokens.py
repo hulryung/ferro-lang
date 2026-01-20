@@ -93,11 +93,13 @@ tokens: Final[tuple[str, ...]] = (
     "RBRACKET",
     "COMMA",
     "DOT",
+    "DOTDOT",
     "COLON",
     "SEMICOLON",
     "ARROW",
     "FAT_ARROW",
     "DOUBLE_COLON",
+    "UNDERSCORE",
     # Keywords (added from KEYWORDS and PRIMITIVE_TYPES)
     *KEYWORDS.values(),
     *PRIMITIVE_TYPES.values(),

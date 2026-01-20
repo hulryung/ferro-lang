@@ -17,6 +17,10 @@ class SymbolKind(Enum):
     STRUCT = auto()
     STRUCT_FIELD = auto()
     METHOD = auto()
+    ENUM = auto()
+    ENUM_VARIANT = auto()
+    TRAIT = auto()
+    MODULE = auto()
 
 
 @dataclass
@@ -39,6 +43,7 @@ class FunctionSymbol(Symbol):
     return_type: Optional["Type"] = None
     is_method: bool = False
     self_param: Optional[str] = None  # None, "self", "&self", "&mut self"
+    type_parameters: list[str] = field(default_factory=list)  # Generic type params
 
 
 @dataclass
@@ -47,6 +52,58 @@ class StructSymbol(Symbol):
 
     fields: dict[str, "Type"] = field(default_factory=dict)
     methods: dict[str, FunctionSymbol] = field(default_factory=dict)
+    type_parameters: list[str] = field(default_factory=list)  # Generic type params
+
+
+@dataclass
+class EnumVariantSymbol:
+    """An enum variant symbol."""
+
+    name: str
+    fields: list["Type"] = field(default_factory=list)  # For tuple variants
+    index: int = 0  # Discriminant value
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class EnumSymbol(Symbol):
+    """An enum symbol with variant info."""
+
+    variants: dict[str, EnumVariantSymbol] = field(default_factory=dict)
+    methods: dict[str, FunctionSymbol] = field(default_factory=dict)
+
+
+@dataclass
+class TraitMethodSymbol:
+    """A method signature in a trait definition."""
+
+    name: str
+    param_types: list["Type"] = field(default_factory=list)
+    return_type: Optional["Type"] = None
+    self_param: Optional[str] = None  # None, "self", "&self", "&mut self"
+    type_parameters: list[str] = field(default_factory=list)
+    location: Optional[SourceLocation] = None
+
+
+@dataclass
+class TraitSymbol(Symbol):
+    """A trait symbol with method signatures."""
+
+    methods: dict[str, TraitMethodSymbol] = field(default_factory=dict)
+    type_parameters: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ModuleSymbol(Symbol):
+    """A module symbol containing its own scope of declarations."""
+
+    # Fully qualified module path (e.g., ["std", "io"])
+    path: list[str] = field(default_factory=list)
+    # Child modules
+    submodules: dict[str, "ModuleSymbol"] = field(default_factory=dict)
+    # Items in this module (functions, structs, enums, traits)
+    items: dict[str, Symbol] = field(default_factory=dict)
+    is_external: bool = False  # True for `mod foo;` (external file)
 
 
 class Scope:
@@ -120,10 +177,24 @@ class SymbolTable:
             return symbol
         return None
 
+    def resolve_enum(self, name: str) -> Optional["EnumSymbol"]:
+        """Resolve an enum symbol."""
+        symbol = self.global_scope.lookup(name)
+        if symbol is not None and isinstance(symbol, EnumSymbol):
+            return symbol
+        return None
+
     def resolve_function(self, name: str) -> Optional[FunctionSymbol]:
         """Resolve a function symbol."""
         symbol = self.resolve(name)
         if symbol is not None and isinstance(symbol, FunctionSymbol):
+            return symbol
+        return None
+
+    def resolve_trait(self, name: str) -> Optional["TraitSymbol"]:
+        """Resolve a trait symbol."""
+        symbol = self.global_scope.lookup(name)
+        if symbol is not None and isinstance(symbol, TraitSymbol):
             return symbol
         return None
 
@@ -139,9 +210,13 @@ class TypeKind(Enum):
     REFERENCE = auto()
     POINTER = auto()
     STRUCT = auto()
+    ENUM = auto()
     FUNCTION = auto()
+    RANGE = auto()
     VOID = auto()
     UNKNOWN = auto()
+    TYPE_PARAM = auto()  # Generic type parameter (e.g., T in fn foo<T>)
+    TRAIT = auto()  # Trait type
 
 
 @dataclass(frozen=True)
@@ -169,10 +244,14 @@ class Type:
             return f"*{mut}{self.element_type}"
         elif self.kind == TypeKind.STRUCT:
             return self.name
+        elif self.kind == TypeKind.ENUM:
+            return self.name
         elif self.kind == TypeKind.FUNCTION:
             params = ", ".join(str(p) for p in self.param_types)
             ret = f" -> {self.return_type}" if self.return_type else ""
             return f"fn({params}){ret}"
+        elif self.kind == TypeKind.RANGE:
+            return f"Range<{self.element_type}>"
         elif self.kind == TypeKind.VOID:
             return "()"
         else:
@@ -290,10 +369,20 @@ def type_from_node(node: TypeNode, symbol_table: SymbolTable) -> Type:
             mutable=node.mutable,
         )
     elif isinstance(node, NamedType):
+        # Check for type parameters first (in current scope)
+        type_param = symbol_table.resolve(node.name)
+        if type_param is not None and type_param.type_info is not None:
+            if type_param.type_info.kind == TypeKind.TYPE_PARAM:
+                return type_param.type_info
+        # Check for struct
         struct = symbol_table.resolve_struct(node.name)
         if struct is not None:
             return Type(kind=TypeKind.STRUCT, name=node.name)
-        # Could be a type alias or generic - for now return unknown
+        # Check for enum
+        enum = symbol_table.resolve_enum(node.name)
+        if enum is not None:
+            return Type(kind=TypeKind.ENUM, name=node.name)
+        # Could be a type alias - for now return unknown
         return UNKNOWN_TYPE
     else:
         return UNKNOWN_TYPE
